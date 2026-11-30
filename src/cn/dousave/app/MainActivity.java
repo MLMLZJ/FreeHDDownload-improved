@@ -73,6 +73,11 @@ public final class MainActivity extends Activity {
     private ProgressBar progress;
     /** Multi-select list: a link with several parts lets the user pick any subset. */
     private ListView quality;
+    /** Gallery picker: previews load on demand for the rows the user can see. */
+    private ListView gallery;
+    private TextView galleryLabel;
+    private GalleryAdapter galleryAdapter;
+    private final ThumbnailLoader galleryThumbnails = new ThumbnailLoader();
     private ImageView cover;
     private java.util.concurrent.Future<?> pendingRequest;
     private Runnable pendingInput;
@@ -281,6 +286,17 @@ public final class MainActivity extends Activity {
             }
         });
         result.addView(download, new LinearLayout.LayoutParams(-1, dp(50)));
+        galleryLabel = text("选择图片（不选则全部保存）", 13, MUTED, false);
+        galleryLabel.setVisibility(View.GONE);
+        result.addView(galleryLabel);
+        gallery = new ListView(this);
+        gallery.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
+        gallery.setDivider(null);
+        gallery.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        gallery.setVisibility(View.GONE);
+        galleryAdapter = new GalleryAdapter();
+        gallery.setAdapter(galleryAdapter);
+        result.addView(gallery, new LinearLayout.LayoutParams(-1, dp(52 * 3)));
         imagesDownload = button("保存图片到相册", true);
         imagesDownload.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -508,19 +524,27 @@ public final class MainActivity extends Activity {
         quality.setVisibility(View.GONE);
         download.setVisibility(View.GONE);
         imagesDownload.setVisibility(View.GONE);
+        galleryLabel.setVisibility(View.GONE);
+        gallery.setVisibility(View.GONE);
         if (!parsed.variants.isEmpty()) {
             qualityLabel.setVisibility(View.VISIBLE);
             quality.setVisibility(View.VISIBLE);
             download.setVisibility(View.VISIBLE);
         }
         if (!parsed.images.isEmpty()) {
+            gallery.clearChoices();
+            galleryAdapter.notifyDataSetChanged();
+            galleryLabel.setVisibility(View.VISIBLE);
+            gallery.setVisibility(View.VISIBLE);
             imagesDownload.setVisibility(View.VISIBLE);
-            imagesDownload.setText("保存 " + parsed.images.size() + " 项图集内容到相册");
+            imagesDownload.setText("保存图片到相册");
             if (parsed.hasMotion()) {
                 imagesDownload.setText("保存静态照片和动态视频到相册");
             }
             if (!parsed.variants.isEmpty()) {
-                imagesDownload.setText("保存封面到相册");
+                galleryLabel.setText("选择封面（不选则全部保存）");
+            } else {
+                galleryLabel.setText("选择图片（不选则全部保存）· 显示缩略图");
             }
         }
         ArrayList<String> labels = new ArrayList<>();
@@ -662,6 +686,110 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Gallery rows with a preview thumbnail. A preview is fetched only for a row the list
+     * actually asks to bind, so scrolling through a large post does not hit the CDN repeatedly.
+     */
+    private final class GalleryAdapter extends android.widget.BaseAdapter {
+        private final android.util.LruCache<String, Bitmap> previews =
+            new android.util.LruCache<>(48);
+        private final java.util.Set<String> loading = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
+        @Override
+        public int getCount() {
+            return video == null ? 0 : video.images.size();
+        }
+
+        @Override
+        public Object getItem(int position) {
+            return position;
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public View getView(int position, View recycled, android.view.ViewGroup parent) {
+            LinearLayout row = new LinearLayout(MainActivity.this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(4), dp(4), dp(8), dp(4));
+
+            ImageView preview = new ImageView(MainActivity.this);
+            preview.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+            preview.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            row.addView(preview);
+
+            TextView label = text("", 14, INK, false);
+            LinearLayout.LayoutParams labelParams =
+                new LinearLayout.LayoutParams(0, -2, 1);
+            labelParams.leftMargin = dp(10);
+            row.addView(label, labelParams);
+
+            if (video == null || position < 0 || position >= video.images.size()) {
+                return row;
+            }
+            VideoInfo.GalleryEntry entry = video.images.get(position);
+            label.setText(entry.label() + (entry.motion ? "  ▶" : ""));
+
+            String cacheKey = ThumbnailLoader.key(entry.urls);
+            Bitmap cached = previews.get(cacheKey);
+            if (cached != null) {
+                preview.setImageBitmap(cached);
+            } else {
+                preview.setImageDrawable(null);
+                loadPreview(cacheKey, entry.urls, position);
+            }
+            return row;
+        }
+
+        private void loadPreview(String cacheKey, java.util.List<String> urls, int position) {
+            if (cacheKey.isEmpty() || !loading.add(cacheKey)) {
+                return;
+            }
+            worker.execute(new Runnable() {
+                @Override
+                public void run() {
+                    byte[] bytes = galleryThumbnails.load(urls);
+                    loading.remove(cacheKey);
+                    if (bytes == null) {
+                        return;
+                    }
+                    BitmapFactory.Options options = new BitmapFactory.Options();
+                    options.inSampleSize = 4;
+                    Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+                    if (bitmap == null) {
+                        return;
+                    }
+                    previews.put(cacheKey, bitmap);
+                    handler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!destroyed) {
+                                galleryAdapter.notifyDataSetChanged();
+                            }
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    /** Rows the user ticked in the gallery list, in list order. */
+    private int[] checkedGallery() {
+        android.util.SparseBooleanArray checked = gallery.getCheckedItemPositions();
+        int[] result = new int[checked.size()];
+        int count = 0;
+        for (int index = 0; index < checked.size(); index++) {
+            if (checked.valueAt(index)) {
+                result[count++] = checked.keyAt(index);
+            }
+        }
+        return java.util.Arrays.copyOf(result, count);
+    }
+
     /** Rows the user ticked in the variant list, in list order. */
     private int[] checkedIndexes() {
         android.util.SparseBooleanArray checked = quality.getCheckedItemPositions();
@@ -686,7 +814,10 @@ public final class MainActivity extends Activity {
             }
             JSONArray groups = new JSONArray();
             try {
-                for (VideoInfo.GalleryEntry entry : video.images) {
+                // Same rule as the desktop: ticked rows, or every entry when none are ticked.
+                java.util.List<Integer> picks = DownloadPlan.selection(checkedGallery(), video.images.size());
+                for (int index : picks) {
+                    VideoInfo.GalleryEntry entry = video.images.get(index);
                     JSONObject group = new JSONObject();
                     group.put("urls", new JSONArray(entry.urls));
                     group.put("motion", entry.motion);
