@@ -36,7 +36,7 @@ $coreNames = @(
     'ShareLink', 'VideoInfo', 'HttpClient', 'HttpClientTransport', 'NetworkPolicy',
     'DouyinSigner', 'VideoResolver', 'ResolveContext', 'Platform', 'Platforms',
     'PlatformProfile', 'DouyinPlatform', 'XiaohongshuPlatform', 'BilibiliPlatform', 'BiliLogin',
-    'ImageMedia', 'MediaTransfer', 'DownloadPlan'
+    'ImageMedia', 'MediaTransfer', 'DownloadPlan', 'ThumbnailLoader'
 )
 $sources = @()
 foreach ($name in $coreNames) {
