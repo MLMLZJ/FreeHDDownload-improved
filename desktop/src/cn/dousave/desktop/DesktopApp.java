@@ -69,6 +69,10 @@ public final class DesktopApp extends JFrame {
     private final DefaultListModel<Integer> galleryModel = new DefaultListModel<>();
     private final JList<Integer> galleryList = new JList<>(galleryModel);
     private final JScrollPane galleryScroll = new JScrollPane(galleryList);
+    private final cn.dousave.app.ThumbnailLoader thumbnails = new cn.dousave.app.ThumbnailLoader();
+    /** Gallery indexes whose preview is queued or loading, so a row is fetched at most once. */
+    private final java.util.Set<Integer> thumbnailPending =
+        java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     private final JButton analyze = button("解析", true);
     private final JButton videoButton = button("保存视频", true);
     private final JButton imageButton = button("保存图片", true);
@@ -290,19 +294,22 @@ public final class DesktopApp extends JFrame {
         });
         galleryList.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
         galleryList.setVisibleRowCount(6);
-        galleryList.setToolTipText("按住 Ctrl 点选，或按住 Shift 连选；不选则保存全部");
-        galleryList.setCellRenderer(new javax.swing.DefaultListCellRenderer() {
+        galleryList.setFixedCellHeight(64);
+        galleryList.setToolTipText("Ctrl 点选或 Shift 连选；不选则保存全部。悬停或选中时加载缩略图");
+        galleryList.setCellRenderer(new GalleryRowRenderer());
+        // Load a preview only for rows the user points at, never for the whole gallery at once.
+        galleryList.addListSelectionListener(event -> {
+            if (!event.getValueIsAdjusting()) {
+                loadVisibleThumbnails();
+            }
+        });
+        galleryList.addMouseMotionListener(new java.awt.event.MouseMotionAdapter() {
             @Override
-            public Component getListCellRendererComponent(JList<?> list, Object value, int index,
-                                                          boolean selected, boolean focused) {
-                Component row = super.getListCellRendererComponent(list, value, index, selected, focused);
-                int item = (Integer) value;
-                String text = "#" + (item + 1);
-                if (info != null && item >= 0 && item < info.images.size()) {
-                    text = info.images.get(item).label();
+            public void mouseMoved(java.awt.event.MouseEvent event) {
+                int index = galleryList.locationToIndex(event.getPoint());
+                if (index >= 0) {
+                    loadThumbnail(index);
                 }
-                setText(text);
-                return row;
             }
         });
         imageLabel.setAlignmentX(0);
@@ -440,6 +447,7 @@ public final class DesktopApp extends JFrame {
             task.cancel(true);
         }
         info = null;
+        thumbnailPending.clear();
         galleryModel.clear();
         galleryScroll.setVisible(false);
         imageLabel.setVisible(false);
@@ -509,6 +517,7 @@ public final class DesktopApp extends JFrame {
                     if (parsed.hasMotion()) {
                         imageButton.setText("保存静态照片和动态视频（" + parsed.images.size() + " 项）");
                     }
+                    thumbnailPending.clear();
                     galleryModel.clear();
                     for (int index = 0; index < parsed.images.size(); index++) {
                         galleryModel.addElement(index);
@@ -516,6 +525,11 @@ public final class DesktopApp extends JFrame {
                     galleryList.clearSelection();
                     galleryScroll.setVisible(!parsed.images.isEmpty());
                     imageLabel.setVisible(!parsed.images.isEmpty());
+                    if (!parsed.images.isEmpty()) {
+                        imageLabel.setText("选择图片（不选则保存全部）· 指向某项可预览");
+                        // After layout, warm only the rows that are actually visible.
+                        SwingUtilities.invokeLater(DesktopApp.this::loadVisibleThumbnails);
+                    }
                     result.setVisible(true);
                     busy = false;
                     analyze.setEnabled(true);
@@ -554,6 +568,155 @@ public final class DesktopApp extends JFrame {
     /** Selected rows, or every entry when nothing is selected, matching the "不选则全部" label. */
     static List<Integer> selection(int[] selectedIndices, int size) {
         return cn.dousave.app.DownloadPlan.selection(selectedIndices, size);
+    }
+
+    /** Stable cache key for the entry's whole mirror list (matches ThumbnailLoader.key). */
+    private String thumbnailKey(int item) {
+        if (info == null || item < 0 || item >= info.images.size()) {
+            return "";
+        }
+        return cn.dousave.app.ThumbnailLoader.key(info.images.get(item).urls);
+    }
+
+    /** Queues the preview for one row unless it is already cached or in flight. */
+    private void loadThumbnail(int item) {
+        String key = thumbnailKey(item);
+        if (key.isEmpty() || thumbnails.cached(key) != null) {
+            return;
+        }
+        if (!thumbnailPending.add(item)) {
+            return;
+        }
+        VideoInfo snapshot = info;
+        java.util.List<String> urls = new java.util.ArrayList<>(snapshot.images.get(item).urls);
+        worker.submit(() -> {
+            byte[] bytes = thumbnails.load(urls);
+            thumbnailPending.remove(item);
+            SwingUtilities.invokeLater(() -> {
+                if (bytes != null && info == snapshot) {
+                    galleryList.repaint();
+                }
+            });
+        });
+    }
+
+    /** Loads previews only for rows currently on screen (plus the selected ones). */
+    private void loadVisibleThumbnails() {
+        if (info == null || galleryModel.isEmpty()) {
+            return;
+        }
+        for (int visible : galleryList.getSelectedIndices()) {
+            loadThumbnail(visible);
+        }
+        java.awt.Rectangle view = galleryList.getVisibleRect();
+        int first = galleryList.locationToIndex(new java.awt.Point(view.x, view.y));
+        if (first < 0) {
+            first = 0;
+        }
+        for (int row = first; row < galleryModel.size(); row++) {
+            java.awt.Rectangle bounds = galleryList.getCellBounds(row, row);
+            if (bounds == null || bounds.y > view.y + view.height) {
+                break;
+            }
+            loadThumbnail(row);
+        }
+    }
+
+    /** Row renderer: a preview thumbnail plus the entry label. Previews load lazily. */
+    private final class GalleryRowRenderer extends JPanel implements javax.swing.ListCellRenderer<Integer> {
+        private final JLabel preview = new JLabel();
+        private final JLabel text = new JLabel();
+        private final javax.swing.border.Border selectedBorder =
+            BorderFactory.createLineBorder(GREEN, 2);
+        private final javax.swing.border.Border normalBorder =
+            BorderFactory.createEmptyBorder(2, 2, 2, 2);
+
+        GalleryRowRenderer() {
+            super(new BorderLayout(10, 0));
+            setOpaque(true);
+            preview.setPreferredSize(new Dimension(56, 56));
+            preview.setHorizontalAlignment(JLabel.CENTER);
+            preview.setBorder(normalBorder);
+            PreviewIcon empty = new PreviewIcon(null, false);
+            preview.setIcon(empty);
+            add(preview, BorderLayout.WEST);
+            add(text, BorderLayout.CENTER);
+        }
+
+        @Override
+        public Component getListCellRendererComponent(JList<? extends Integer> list, Integer value,
+                                                      int index, boolean selected, boolean focused) {
+            int item = value == null ? -1 : value;
+            String label = "#" + (item + 1);
+            boolean motion = false;
+            if (info != null && item >= 0 && item < info.images.size()) {
+                VideoInfo.GalleryEntry entry = info.images.get(item);
+                label = entry.label();
+                motion = entry.motion;
+            }
+            text.setText(label);
+            text.setEnabled(list.isEnabled());
+            setBackground(selected ? list.getSelectionBackground() : list.getBackground());
+            text.setForeground(selected ? list.getSelectionForeground() : list.getForeground());
+            preview.setBorder(selected ? selectedBorder : normalBorder);
+            preview.setIcon(new PreviewIcon(thumbnails.cached(thumbnailKey(item)), motion));
+            return this;
+        }
+    }
+
+    /** Draws a cached preview, or a placeholder box (with a play mark for Live Photos). */
+    private static final class PreviewIcon implements javax.swing.Icon {
+        private final byte[] bytes;
+        private final boolean motion;
+        private java.awt.image.BufferedImage image;
+
+        PreviewIcon(byte[] bytes, boolean motion) {
+            this.bytes = bytes;
+            this.motion = motion;
+            if (bytes != null) {
+                try {
+                    java.awt.image.BufferedImage decoded =
+                        javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(bytes));
+                    if (decoded != null) {
+                        java.awt.Image scaled = decoded.getScaledInstance(52, 52, java.awt.Image.SCALE_SMOOTH);
+                        image = new java.awt.image.BufferedImage(52, 52, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+                        java.awt.Graphics2D graphics = image.createGraphics();
+                        graphics.drawImage(scaled, 0, 0, null);
+                        graphics.dispose();
+                    }
+                } catch (Exception ignored) {
+                    image = null;
+                }
+            }
+        }
+
+        @Override
+        public int getIconWidth() {
+            return 52;
+        }
+
+        @Override
+        public int getIconHeight() {
+            return 52;
+        }
+
+        @Override
+        public void paintIcon(Component component, java.awt.Graphics graphics, int x, int y) {
+            if (image != null) {
+                graphics.drawImage(image, x, y, null);
+            } else {
+                graphics.setColor(new Color(228, 232, 236));
+                graphics.fillRoundRect(x, y, 52, 52, 6, 6);
+                graphics.setColor(new Color(160, 170, 180));
+                graphics.drawString("…", x + 20, y + 31);
+            }
+            if (motion) {
+                graphics.setColor(new Color(8, 127, 114, 220));
+                int[] xs = {x + 18, x + 38, x + 18};
+                int[] ys = {y + 14, y + 26, y + 38};
+                graphics.fillPolygon(xs, ys, 3);
+            }
+        }
     }
 
     /**
