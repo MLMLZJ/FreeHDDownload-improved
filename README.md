@@ -3,18 +3,23 @@
 > **本仓库是 [zw0927/Free-High-definition-download](https://github.com/zw0927/Free-High-definition-download) 的派生版本。**
 > 在上游 1.2.4 基础上增加了「选择性下载」并重构了架构。许可证与致谢保留在上游同名文件中。
 
-**无水印下载 | Windows EXE**
+**无水印下载 | Windows EXE + Android APK**
 
 ## ⬇️ 下载
 
 **→ [前往 Releases 下载最新版](../../releases/latest)**
 
-| 文件 | 用途 |
-|---|---|
-| `FreeHDDownload-1.2.4-windows-x64-p4.zip` | Windows 10/11 x64 便携版，解压即用（免装 Java） |
-| `SHA256SUMS.txt` | 文件校验和 |
+| 文件 | 平台 | 用途 |
+|---|---|---|
+| `FreeHDDownload-1.2.4-android.apk` | Android 8.0+ | 直接安装 |
+| `FreeHDDownload-1.2.4-windows-x64-p4.zip` | Windows 10/11 x64 | 便携版，解压即用（免装 Java） |
+| `SHA256SUMS.txt` | — | 文件校验和 |
 
-完整安装步骤见 **[docs/INSTALL-Windows.md](docs/INSTALL-Windows.md)**（含 SmartScreen、权限问题、B站登录等）。
+Windows 安装步骤见 **[docs/INSTALL-Windows.md](docs/INSTALL-Windows.md)**（含 SmartScreen、权限问题、B站登录等）。
+
+> **APK 签名说明**：本 APK 用本仓库自建的开发密钥签名，可与上游官方版**并存安装但不能互相覆盖升级**；
+> 证书 SHA-256 `8a7818b4bc624413af04584dda73c7af7d2d72fca740856b42295a15198abc6a`。
+> 需要与你现有安装兼容时，请用你自己的 keystore 重新签名。
 
 ## ✨ 本版本相对上游的改动
 
@@ -29,6 +34,9 @@
 - 共享 `DownloadPlan`：两端选择规则与文案统一；**安卓端补齐多P选择**
 - `core.jar`：编译器强制边界，UI 无法引用 Android 类
 - `PlatformProfile`：版本化适配，失败信息带版本号（如 `B站-web v1`）
+
+> 核心代码不使用 lambda / 方法引用：Android 构建以 `-source 8` + `android.jar` 为 bootclasspath，
+> 其中没有 `LambdaMetafactory`，使用 lambda 会导致 APK 编译失败。
 
 ## 📁 目录
 
