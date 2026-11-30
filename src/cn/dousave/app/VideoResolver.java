@@ -54,13 +54,18 @@ public final class VideoResolver {
     }
 
     public VideoInfo resolve(String text) throws Exception {
-        String link = ShareLink.parseInput(text, host -> {
-            for (Platform platform : platforms) {
-                if (platform.matches("https://" + host + "/")) {
-                    return true;
+        // Anonymous class instead of a lambda: the Android build compiles with -source 8 and
+        // an android.jar bootclasspath that has no LambdaMetafactory, so lambdas do not link.
+        String link = ShareLink.parseInput(text, new java.util.function.Predicate<String>() {
+            @Override
+            public boolean test(String host) {
+                for (Platform platform : platforms) {
+                    if (platform.matches("https://" + host + "/")) {
+                        return true;
+                    }
                 }
+                return false;
             }
-            return false;
         });
         String command = ShareLink.commandCode(link);
         if (!command.isEmpty()) {
