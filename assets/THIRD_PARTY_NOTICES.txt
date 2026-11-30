@@ -1,0 +1,49 @@
+DouyinSigner.java includes a Java adaptation of the a_bogus algorithm in:
+https://github.com/Johnserf-Seed/f2/blob/main/f2/utils/abogus.py
+Author: JohnserfSeed (Johnserf-Seed), 2024-2025.
+Original license: Apache License, Version 2.0.
+The Java port, SM3 implementation and Android integration were added and
+modified for this application in November 2026. The original Python code
+is not bundled. The full license is included at licenses/Apache-2.0.txt.
+
+Parser behavior and public platform data layouts were researched using:
+https://github.com/yt-dlp/yt-dlp
+https://github.com/gdSHAY/douyin-wm-downloader
+No code from the latter repository, which has no reuse license, is bundled.
+No yt-dlp runtime is bundled. Android media APIs perform local muxing.
+
+Douyin share-command service and article data fields were researched using:
+https://github.com/sokoko-org/nonebot-plugin-parser-lite/pull/411
+https://github.com/sokoko-org/nonebot-plugin-parser-lite/pull/413
+No Python source or runtime from these pull requests is bundled.
+URL-less Douyin commands send only their extracted public token to
+https://parse-api.sokoko.org/api/douyin/resolve to obtain an item ID.
+Article content is then fetched from Douyin, as with ordinary links.
+The public service is operated by a third party and may be unavailable.
+
+Windows distribution components (unmodified Maven artifacts):
+mp4parser muxer and isoparser 1.9.56, Apache-2.0.
+Copyright 2008 CoreMedia AG and 2012 Sebastian Annies and contributors.
+https://github.com/sannies/mp4parser
+FlatLaf 3.6.2, Copyright FormDev Software GmbH, Apache-2.0.
+https://github.com/JFormDesigner/FlatLaf
+ZXing core 3.5.3, Copyright ZXing authors, Apache-2.0.
+https://github.com/zxing/zxing
+License: licenses/Apache-2.0.txt.
+JSON-java 20240303, Public Domain, https://github.com/stleary/JSON-java
+AspectJ runtime 1.9.7, EPL-2.0, https://github.com/eclipse-aspectj/aspectj
+SLF4J API and NOP 1.8.0-beta4, MIT, Copyright QOS.ch and contributors.
+https://www.slf4j.org/
+License texts are included in licenses/.
+Windows runtime: Eclipse Temurin 17, GPLv2 with Classpath Exception.
+https://adoptium.net/ and https://github.com/adoptium/temurin17-binaries
+Runtime licenses: runtime/legal/. No FFmpeg binary is distributed.
+Temurin source releases and corresponding runtime source:
+https://github.com/adoptium/temurin17-binaries/releases/tag/jdk-17.0.21%2B9
+https://github.com/openjdk/jdk17u/tree/jdk-17.0.21%2B9
+AspectJ source for the included runtime:
+https://github.com/eclipse-aspectj/aspectj/releases/tag/V1_9_7
+
+Xiaohongshu original-image CDN behavior was cross-checked against:
+https://github.com/JoeanAmier/XHS-Downloader/blob/master/source/application/image.py
+No source code or runtime from that project is bundled.

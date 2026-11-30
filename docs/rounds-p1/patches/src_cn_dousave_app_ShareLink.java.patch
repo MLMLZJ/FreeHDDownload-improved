@@ -1,0 +1,37 @@
+--- a/src/cn/dousave/app/ShareLink.java
++++ b/src/cn/dousave/app/ShareLink.java
+@@ -13,8 +13,13 @@
+     private ShareLink() {}
+ 
+     public static String parseInput(String text) {
++        return parseInput(text, ShareLink::isSupportedHost);
++    }
++
++    /** Same as {@link #parseInput(String)} but accepts hosts chosen by the caller, e.g. platforms. */
++    public static String parseInput(String text, java.util.function.Predicate<String> hostAllowed) {
+         try {
+-            return extract(text);
++            return extract(text, hostAllowed);
+         } catch (IllegalArgumentException error) {
+             if (!commandCode(text).isEmpty()) {
+                 return text.trim();
+@@ -38,6 +43,10 @@
+     }
+ 
+     public static String extract(String text) {
++        return extract(text, ShareLink::isSupportedHost);
++    }
++
++    public static String extract(String text, java.util.function.Predicate<String> hostAllowed) {
+         if (text == null) {
+             throw new IllegalArgumentException("请先粘贴分享链接");
+         }
+@@ -48,7 +57,7 @@
+             candidate = candidate.replaceAll("[，。；！、）】》,;!)}]+$", "");
+             try {
+                 URI uri = URI.create(candidate);
+-                if (isSupportedHost(uri.getHost()) && uri.getUserInfo() == null && uri.getPort() == -1) {
++                if (hostAllowed.test(uri.getHost()) && uri.getUserInfo() == null && uri.getPort() == -1) {
+                     if (candidate.startsWith("http://")) {
+                         candidate = "https://" + candidate.substring(7);
+                     }

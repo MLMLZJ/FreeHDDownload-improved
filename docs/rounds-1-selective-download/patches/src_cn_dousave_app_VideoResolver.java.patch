@@ -1,0 +1,139 @@
+--- src_original/src/cn/dousave/app/VideoResolver.java	2026-11-30 23:28:47.852688900 +0800
++++ work/src/cn/dousave/app/VideoResolver.java	2026-11-30 23:48:17.783075600 +0800
+@@ -45,6 +45,7 @@
+             VideoInfo.addImageUrl(coverSources, result.cover);
+             if (!coverSources.isEmpty()) {
+                 result.addStillImage(coverSources);
++                result.images.get(result.images.size() - 1).cover = true;
+             }
+         }
+         return result;
+@@ -441,23 +442,45 @@
+         }
+         JSONObject data = metadata.getJSONObject("data");
+         JSONArray pages = data.getJSONArray("pages");
+-        int part = 1;
++        int selectedPage = 1;
+         String pageNumber = match(resolved, "[?&]p=(\\d+)");
+         if (!pageNumber.isEmpty()) {
+-            part = Integer.parseInt(pageNumber);
++            selectedPage = Integer.parseInt(pageNumber);
+         }
+-        if (part < 1 || part > pages.length()) {
++        if (selectedPage < 1 || selectedPage > pages.length()) {
+             throw new Exception("B站分P编号超出范围");
+         }
+-        JSONObject page = pages.getJSONObject(part - 1);
+-        String playQuery = "bvid=" + data.getString("bvid") + "&cid=" + page.getLong("cid")
+-            + "&qn=127&fnval=4048&fnver=0&fourk=1";
+-        JSONObject playback = json(http.request("https://api.bilibili.com/x/player/playurl?" + playQuery,
+-            "GET", "", "https://www.bilibili.com/", headers));
+-        if (playback.optInt("code", -1) != 0) {
+-            throw new Exception("B站播放接口返回：" + playback.optString("message"));
++        VideoInfo info = parseBiliPart(data, pages.getJSONObject(selectedPage - 1), headers);
++        // Bilibili metadata has no gallery, so the only image a part can carry is its cover.
++        for (VideoInfo.GalleryEntry entry : info.images) {
++            entry.cover = true;
++        }
++        boolean multi = pages.length() > 1;
++        for (int index = 0; index < pages.length(); index++) {
++            if (index + 1 == selectedPage) {
++                continue;
++            }
++            VideoInfo part;
++            try {
++                part = parseBiliPart(data, pages.getJSONObject(index), headers);
++            } catch (Exception error) {
++                if (multi) {
++                    // One unavailable part must not hide the other parts of the same link.
++                    continue;
++                }
++                throw error;
++            }
++            for (VideoInfo.Variant variant : part.variants) {
++                variant.part = "P" + (index + 1) + " · ";
++                variant.description = part.title;
++                info.variants.add(variant);
++            }
++            part.markGroup("P" + (index + 1));
++            for (VideoInfo.GalleryEntry entry : part.images) {
++                info.images.add(entry);
++            }
+         }
+-        VideoInfo info = parseBili(data, page, playback.getJSONObject("data"));
++        applyBiliParts(info, selectedPage, multi);
+         if (biliCookie.isEmpty()) {
+             info.qualityMessage = "当前为B站访客画质；登录后重新解析可获取账号可用的高清画质";
+         } else {
+@@ -466,6 +489,71 @@
+         return info;
+     }
+ 
++    /**
++     * Labels the variants and gallery entries collected from every Bilibili part and sorts
++     * them by part, then by quality. Multi-part links keep the existing "P1/2/3" wording, so
++     * the desktop selection list can group and download individual parts.
++     */
++    public static void applyBiliParts(VideoInfo info, int selectedPart, boolean multi) throws Exception {
++        if (multi) {
++            for (VideoInfo.Variant variant : info.variants) {
++                if (variant.part.isEmpty()) {
++                    variant.part = "P" + selectedPart + " · ";
++                    variant.description = info.title;
++                }
++            }
++            for (VideoInfo.GalleryEntry entry : info.images) {
++                if (entry.group.isEmpty()) {
++                    entry.group = "P" + selectedPart;
++                }
++            }
++        }
++        Collections.sort(info.variants, new Comparator<VideoInfo.Variant>() {
++            /** Part order first, then the existing quality order inside each part. */
++            @Override
++            public int compare(VideoInfo.Variant left, VideoInfo.Variant right) {
++                int part = comparePart(left.part, right.part);
++                if (part != 0) {
++                    return part;
++                }
++                int resolution = Long.compare((long) right.width * right.height, (long) left.width * left.height);
++                if (resolution != 0) {
++                    return resolution;
++                }
++                if (left.hevc != right.hevc) {
++                    if (left.hevc) {
++                        return 1;
++                    }
++                    return -1;
++                }
++                return Long.compare(right.bitrate, left.bitrate);
++            }
++        });
++    }
++
++    private static int comparePart(String left, String right) {
++        return Integer.compare(partNumber(left), partNumber(right));
++    }
++
++    private static int partNumber(String part) {
++        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("^P(\\d+)").matcher(part);
++        if (matcher.find()) {
++            return Integer.parseInt(matcher.group(1));
++        }
++        return 0;
++    }
++
++    private VideoInfo parseBiliPart(JSONObject data, JSONObject page, HashMap<String, String> headers) throws Exception {
++        String playQuery = "bvid=" + data.getString("bvid") + "&cid=" + page.getLong("cid")
++            + "&qn=127&fnval=4048&fnver=0&fourk=1";
++        JSONObject playback = json(http.request("https://api.bilibili.com/x/player/playurl?" + playQuery,
++            "GET", "", "https://www.bilibili.com/", headers));
++        if (playback.optInt("code", -1) != 0) {
++            throw new Exception("B站播放接口返回：" + playback.optString("message"));
++        }
++        return parseBili(data, page, playback.getJSONObject("data"));
++    }
++
+     public static VideoInfo parseBili(JSONObject metadata, JSONObject page, JSONObject play) throws Exception {
+         VideoInfo info = new VideoInfo();
+         info.platform = "B站";

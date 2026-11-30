@@ -1,0 +1,25 @@
+--- a/tests/run.ps1
++++ b/tests/run.ps1
+@@ -12,14 +12,22 @@
+     (Join-Path $projectDirectory 'src\cn\dousave\app\ShareLink.java'),
+     (Join-Path $projectDirectory 'src\cn\dousave\app\VideoInfo.java'),
+     (Join-Path $projectDirectory 'src\cn\dousave\app\HttpClient.java'),
++    (Join-Path $projectDirectory 'src\cn\dousave\app\HttpClientTransport.java'),
+     (Join-Path $projectDirectory 'src\cn\dousave\app\NetworkPolicy.java'),
+     (Join-Path $projectDirectory 'src\cn\dousave\app\DouyinSigner.java'),
+     (Join-Path $projectDirectory 'src\cn\dousave\app\VideoResolver.java'),
++    (Join-Path $projectDirectory 'src\cn\dousave\app\ResolveContext.java'),
++    (Join-Path $projectDirectory 'src\cn\dousave\app\Platform.java'),
++    (Join-Path $projectDirectory 'src\cn\dousave\app\Platforms.java'),
++    (Join-Path $projectDirectory 'src\cn\dousave\app\DouyinPlatform.java'),
++    (Join-Path $projectDirectory 'src\cn\dousave\app\XiaohongshuPlatform.java'),
++    (Join-Path $projectDirectory 'src\cn\dousave\app\BilibiliPlatform.java'),
+     (Join-Path $projectDirectory 'src\cn\dousave\app\BiliLogin.java'),
+     (Join-Path $PSScriptRoot 'CoreTest.java'),
+     (Join-Path $PSScriptRoot 'ResolveProbe.java')
+ )
+ $sources += Join-Path $projectDirectory 'src\cn\dousave\app\ImageMedia.java'
++$sources += Join-Path $projectDirectory 'src\cn\dousave\app\MediaTransfer.java'
+ & (Join-Path $javaDirectory 'javac.exe') -encoding UTF-8 -cp $dependency -d $testDirectory @sources
+ if ($LASTEXITCODE -ne 0) {
+     throw 'Core test compilation failed.'

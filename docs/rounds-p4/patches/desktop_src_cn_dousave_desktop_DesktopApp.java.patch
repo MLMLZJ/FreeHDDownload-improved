@@ -1,0 +1,333 @@
+--- a/desktop/src/cn/dousave/desktop/DesktopApp.java
++++ b/desktop/src/cn/dousave/desktop/DesktopApp.java
+@@ -23,6 +23,7 @@
+ import java.nio.file.Files;
+ import java.nio.file.Path;
+ import java.nio.file.Paths;
++import java.util.ArrayList;
+ import java.util.List;
+ import java.util.concurrent.CancellationException;
+ import java.util.concurrent.ExecutorService;
+@@ -31,6 +32,7 @@
+ import javax.swing.BorderFactory;
+ import javax.swing.Box;
+ import javax.swing.BoxLayout;
++import javax.swing.DefaultComboBoxModel;
+ import javax.swing.DefaultListModel;
+ import javax.swing.JButton;
+ import javax.swing.JComboBox;
+@@ -61,7 +63,12 @@
+     private final JLabel title = new JLabel();
+     private final JLabel metadata = new JLabel();
+     private final JTextField directory = new JTextField();
+-    private final JComboBox<String> quality = new JComboBox<>();
++    private final DefaultComboBoxModel<VideoInfo.Variant> variants = new DefaultComboBoxModel<>();
++    private final JComboBox<VideoInfo.Variant> quality = new JComboBox<>(variants);
++    private final JLabel imageLabel = new JLabel("选择图片（不选则全部保存）");
++    private final DefaultListModel<Integer> galleryModel = new DefaultListModel<>();
++    private final JList<Integer> galleryList = new JList<>(galleryModel);
++    private final JScrollPane galleryScroll = new JScrollPane(galleryList);
+     private final JButton analyze = button("解析", true);
+     private final JButton videoButton = button("保存视频", true);
+     private final JButton imageButton = button("保存图片", true);
+@@ -76,12 +83,15 @@
+     private final java.util.Properties settings = new java.util.Properties();
+     private final Path dataDirectory;
+     private final Timer debounce;
+-    private JSONArray history = new JSONArray();
++    private final HistoryStore history;
+     private Future<?> task;
+     private VideoInfo info;
+     private int generation;
+     private boolean busy;
+     private boolean downloading;
++    /** Guards the combo box against the selection event raised while its model is being filled. */
++    private boolean fillingQuality;
++    private final java.util.concurrent.atomic.AtomicLong partLoads = new java.util.concurrent.atomic.AtomicLong();
+ 
+     public static void main(String[] arguments) throws Exception {
+         configureLook();
+@@ -126,6 +136,8 @@
+             storage = Paths.get(System.getProperty("user.dir"), "FreeHDDownload-data");
+         }
+         dataDirectory = storage;
++        history = new HistoryStore(dataDirectory);
++        DesktopDownload.logFile = dataDirectory.resolve("downloads.jsonl");
+         try {
+             Files.createDirectories(dataDirectory.resolve("temp"));
+             System.setProperty("java.io.tmpdir", dataDirectory.resolve("temp").toString());
+@@ -253,7 +265,53 @@
+         body.setMargin(new Insets(10, 10, 10, 10));
+         result.add(new JScrollPane(body));
+         result.add(Box.createVerticalStrut(10));
+-        result.add(quality);
++        quality.setPreferredSize(new Dimension(Integer.MAX_VALUE, quality.getPreferredSize().height));
++        quality.setMaximumSize(new Dimension(Integer.MAX_VALUE, quality.getPreferredSize().height));
++        quality.setRenderer(new javax.swing.DefaultListCellRenderer() {
++            @Override
++            public Component getListCellRendererComponent(JList<?> list, Object value, int index,
++                                                          boolean selected, boolean focused) {
++                Component row = super.getListCellRendererComponent(list, value, index, selected, focused);
++                setText(value instanceof VideoInfo.Variant ? ((VideoInfo.Variant) value).label() : String.valueOf(value));
++                return row;
++            }
++        });
++        quality.addActionListener(event -> {
++            // Filling the model selects index 0, which fires an event; those programmatic
++            // selections must not trigger a fetch, or every multi-part link would load P1.
++            if (fillingQuality || downloading) {
++                return;
++            }
++            Object value = quality.getSelectedItem();
++            if (!(value instanceof VideoInfo.Variant) || info == null) {
++                return;
++            }
++            loadVariantIfNeeded((VideoInfo.Variant) value);
++        });
++        galleryList.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
++        galleryList.setVisibleRowCount(6);
++        galleryList.setToolTipText("按住 Ctrl 点选，或按住 Shift 连选；不选则保存全部");
++        galleryList.setCellRenderer(new javax.swing.DefaultListCellRenderer() {
++            @Override
++            public Component getListCellRendererComponent(JList<?> list, Object value, int index,
++                                                          boolean selected, boolean focused) {
++                Component row = super.getListCellRendererComponent(list, value, index, selected, focused);
++                int item = (Integer) value;
++                String text = "#" + (item + 1);
++                if (info != null && item >= 0 && item < info.images.size()) {
++                    text = info.images.get(item).label();
++                }
++                setText(text);
++                return row;
++            }
++        });
++        imageLabel.setAlignmentX(0);
++        galleryScroll.setAlignmentX(0);
++        galleryScroll.setMaximumSize(new Dimension(Integer.MAX_VALUE, 170));
++        galleryScroll.setVisible(false);
++        imageLabel.setVisible(false);
++        result.add(imageLabel);
++        result.add(galleryScroll);
+         JPanel saveActions = flow();
+         videoButton.addActionListener(event -> download(false));
+         imageButton.addActionListener(event -> download(true));
+@@ -301,8 +359,11 @@
+         recent.add(new JLabel("最近下载"), BorderLayout.WEST);
+         JButton clearHistory = button("清空记录", false);
+         clearHistory.addActionListener(event -> {
+-            history = new JSONArray();
+-            writeHistory();
++            try {
++                history.clear();
++            } catch (Exception error) {
++                message("无法保存下载记录：" + error.getMessage());
++            }
+             renderHistory();
+             if (!busy) {
+                 status.setText("记录已清空，本地文件保留");
+@@ -341,7 +402,7 @@
+                 component.setMaximumSize(new Dimension(Integer.MAX_VALUE, preferred.height));
+             }
+         }
+-        result.setMaximumSize(new Dimension(Integer.MAX_VALUE, 370));
++        result.setMaximumSize(new Dimension(Integer.MAX_VALUE, 560));
+         content.add(Box.createVerticalGlue());
+         JScrollPane page = new JScrollPane(content);
+         page.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+@@ -379,6 +440,9 @@
+             task.cancel(true);
+         }
+         info = null;
++        galleryModel.clear();
++        galleryScroll.setVisible(false);
++        imageLabel.setVisible(false);
+         result.setVisible(false);
+         status.setText("等待分享链接或抖音文章口令");
+         busy = false;
+@@ -426,17 +490,32 @@
+                     metadata.setText(parsed.platform + " · " + parsed.author + " · " + type);
+                     body.setText(parsed.description);
+                     body.setCaretPosition(0);
+-                    quality.removeAllItems();
+-                    for (VideoInfo.Variant variant : parsed.variants) {
+-                        quality.addItem(variant.label());
++                    fillingQuality = true;
++                    try {
++                        variants.removeAllElements();
++                        for (VideoInfo.Variant variant : parsed.variants) {
++                            variants.addElement(variant);
++                        }
++                    } finally {
++                        fillingQuality = false;
+                     }
+                     quality.setVisible(!parsed.variants.isEmpty());
+                     videoButton.setVisible(!parsed.variants.isEmpty());
++                    if (!parsed.variants.isEmpty() && parsed.variants.get(0).needsLoad()) {
++                        status.setText("共 " + parsed.variants.size() + " 个分P；选择后自动解析画质");
++                    }
+                     imageButton.setVisible(!parsed.images.isEmpty());
+                     imageButton.setText("保存图片（" + parsed.images.size() + "）");
+                     if (parsed.hasMotion()) {
+                         imageButton.setText("保存静态照片和动态视频（" + parsed.images.size() + " 项）");
+                     }
++                    galleryModel.clear();
++                    for (int index = 0; index < parsed.images.size(); index++) {
++                        galleryModel.addElement(index);
++                    }
++                    galleryList.clearSelection();
++                    galleryScroll.setVisible(!parsed.images.isEmpty());
++                    imageLabel.setVisible(!parsed.images.isEmpty());
+                     result.setVisible(true);
+                     busy = false;
+                     analyze.setEnabled(true);
+@@ -472,12 +551,70 @@
+         timeout.start();
+     }
+ 
++    /** Selected rows, or every entry when nothing is selected, matching the "不选则全部" label. */
++    static List<Integer> selection(int[] selectedIndices, int size) {
++        return cn.dousave.app.DownloadPlan.selection(selectedIndices, size);
++    }
++
++    /**
++     * Fetches the real playurl for a multi-part placeholder on the worker thread and folds the
++     * quality into the existing selection entry, so the user sees "P4 · 1080P · H.264" before
++     * pressing save. Selection changes that happen while that request runs are ignored.
++     */
++    private void loadVariantIfNeeded(VideoInfo.Variant variant) {
++        if (!variant.needsLoad()) {
++            return;
++        }
++        String part = variant.part.replace(" · ", "");
++        status.setText("正在解析" + part + "…");
++        final long requested = partLoads.incrementAndGet();
++        worker.submit(() -> {
++            try {
++                VideoInfo loaded = new VideoResolver(info == null ? "" : info.biliCookie)
++                    .loadBiliPart(info, variant);
++                SwingUtilities.invokeLater(() -> {
++                    // Another part was picked while this request ran, or the entry is already
++                    // filled: either way this result is stale and must not overwrite anything.
++                    if (requested != partLoads.get() || !variant.needsLoad()) {
++                        return;
++                    }
++                    variant.urls.addAll(loaded.variants.get(0).urls);
++                    variant.audioUrls.addAll(loaded.variants.get(0).audioUrls);
++                    variant.width = loaded.variants.get(0).width;
++                    variant.height = loaded.variants.get(0).height;
++                    variant.hevc = loaded.variants.get(0).hevc;
++                    variant.bytes = loaded.variants.get(0).bytes;
++                    if (!busy && !downloading) {
++                        status.setText("已获取作品");
++                    }
++                    quality.repaint();
++                });
++            } catch (Exception error) {
++                SwingUtilities.invokeLater(() -> {
++                    if (!busy && !downloading) {
++                        status.setText(part + " 暂不可用：" + error.getMessage());
++                    }
++                });
++            }
++        });
++    }
++
+     private void download(boolean images) {
+         if (info == null || busy) {
+             return;
+         }
+         VideoInfo selected = info;
+-        int selectedQuality = quality.getSelectedIndex();
++        List<Integer> picks;
++        if (images) {
++            picks = selection(galleryList.getSelectedIndices(), selected.images.size());
++        } else {
++            int qualityIndex = quality.getSelectedIndex();
++            if (qualityIndex < 0 || qualityIndex >= selected.variants.size()) {
++                qualityIndex = 0;
++            }
++            picks = new ArrayList<>();
++            picks.add(qualityIndex);
++        }
+         Path destination = Paths.get(directory.getText());
+         busy = true;
+         downloading = true;
+@@ -492,8 +629,11 @@
+         task = worker.submit(() -> {
+             String outcome;
+             try {
+-                DesktopDownload.DownloadResult result = DesktopDownload.saveDetailed(selected, selectedQuality, images, destination,
+-                    text -> SwingUtilities.invokeLater(() -> status.setText(text)));
++                DesktopDownload.DownloadResult result = images
++                    ? DesktopDownload.saveImages(selected, picks, destination,
++                        text -> SwingUtilities.invokeLater(() -> status.setText(text)))
++                    : DesktopDownload.saveVideos(selected, picks, destination,
++                        text -> SwingUtilities.invokeLater(() -> status.setText(text)));
+                 SwingUtilities.invokeLater(() -> {
+                     for (Path path : result.files) {
+                         addHistory(selected.title, path);
+@@ -623,45 +763,29 @@
+     }
+ 
+     private void addHistory(String title, Path path) {
+-        JSONArray updated = new JSONArray();
+-        updated.put(new JSONObject().put("title", title).put("path", path.toAbsolutePath().toString()));
+-        for (int index = 0; index < Math.min(history.length(), 49); index++) {
+-            updated.put(history.optJSONObject(index));
+-        }
+-        history = updated;
+-        writeHistory();
++        try {
++            history.add(title, path);
++        } catch (Exception error) {
++            message("无法保存下载记录：" + error.getMessage());
++        }
+         renderHistory();
+     }
+ 
+     private void readHistory() {
+         try {
+-            Path path = dataDirectory.resolve("history.json");
+-            if (Files.exists(path)) {
+-                history = new JSONArray(new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
+-            }
++            history.load();
+         } catch (Exception ignored) {
+             status.setText("下载记录无法读取，仍可正常下载");
+         }
+         renderHistory();
+     }
+ 
+-    private void writeHistory() {
+-        try {
+-            Files.createDirectories(dataDirectory);
+-            Path temporary = dataDirectory.resolve("history.tmp");
+-            Files.write(temporary, history.toString(2).getBytes(StandardCharsets.UTF_8));
+-            Files.move(temporary, dataDirectory.resolve("history.json"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+-        } catch (Exception error) {
+-            message("无法保存下载记录：" + error.getMessage());
+-        }
+-    }
+-
+     private void renderHistory() {
+         historyModel.clear();
+-        for (int index = 0; index < history.length(); index++) {
+-            JSONObject item = history.optJSONObject(index);
+-            if (item != null) {
+-                historyModel.addElement(item.optString("title").replace('\n', ' ') + "  ·  " + item.optString("path"));
++        for (int index = 0; index < history.size(); index++) {
++            String row = history.row(index);
++            if (row != null) {
++                historyModel.addElement(row);
+             }
+         }
+     }
+@@ -673,7 +797,7 @@
+             return;
+         }
+         try {
+-            Desktop.getDesktop().open(Paths.get(history.getJSONObject(selected).getString("path")).toFile());
++            Desktop.getDesktop().open(history.pathAt(selected).toFile());
+         } catch (Exception error) {
+             message("文件已移动、删除或没有关联的打开程序");
+         }

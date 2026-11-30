@@ -1,0 +1,172 @@
+--- src_original/desktop/src/cn/dousave/desktop/DesktopDownload.java	2026-11-30 23:28:47.873516800 +0800
++++ work/desktop/src/cn/dousave/desktop/DesktopDownload.java	2026-11-30 23:32:27.903228900 +0800
+@@ -33,6 +33,16 @@
+         return saveDetailed(info, selected, images, directory, status).files;
+     }
+ 
++    public static DownloadResult saveVideos(VideoInfo info, List<Integer> selected, Path directory,
++                                            Consumer<String> status) throws Exception {
++        return saveDetailed(info, selected, false, null, directory, status);
++    }
++
++    public static DownloadResult saveImages(VideoInfo info, List<Integer> images, Path directory,
++                                            Consumer<String> status) throws Exception {
++        return saveDetailed(info, null, true, images, directory, status);
++    }
++
+     public static final class DownloadResult {
+         public final List<Path> files;
+         public final int silentMotionCount;
+@@ -47,16 +57,37 @@
+ 
+     public static DownloadResult saveDetailed(VideoInfo info, int selected, boolean images, Path directory,
+                                               Consumer<String> status) throws Exception {
++        if (images) {
++            return saveDetailed(info, null, true, null, directory, status);
++        }
++        return saveDetailed(info, java.util.Collections.singletonList(selected), false, null, directory, status);
++    }
++
++    /**
++     * Downloads the listed variant indexes or gallery indexes. A null selection keeps the
++     * original "everything" behavior, so Android and existing callers are unaffected.
++     */
++    public static DownloadResult saveDetailed(VideoInfo info, List<Integer> selected, boolean images,
++                                              List<Integer> gallery, Path directory,
++                                              Consumer<String> status) throws Exception {
+         prepareDestination(directory);
+         List<Path> completed = new ArrayList<>();
+         List<String> failures = new ArrayList<>();
+         int silentMotionCount = 0;
+         String base = safeName(info.title);
+         if (images) {
+-            for (int index = 0; index < info.images.size(); index++) {
++            List<Integer> indexes = gallery;
++            if (indexes == null) {
++                indexes = new ArrayList<>();
++                for (int index = 0; index < info.images.size(); index++) {
++                    indexes.add(index);
++                }
++            }
++            int total = indexes.size();
++            for (int position = 0; position < total; position++) {
+                 checkCancelled();
+-                VideoInfo.GalleryEntry entry = info.images.get(index);
+-                status.accept("正在下载图集 " + (index + 1) + " / " + info.images.size());
++                VideoInfo.GalleryEntry entry = info.images.get(indexes.get(position));
++                status.accept("正在下载图集 " + (position + 1) + " / " + total);
+                 Path partial = null;
+                 try {
+                     partial = Files.createTempFile(directory, ".fhd-gallery-", ".part");
+@@ -66,7 +97,11 @@
+                     if (entry.motion) {
+                         suffix = "_motion";
+                     }
+-                    Path target = uniquePath(directory, base + "_" + entry.position + suffix, extension);
++                    String name = base + "_" + entry.position + suffix;
++                    if (!entry.group.isEmpty()) {
++                        name = base + "_" + entry.group + "_" + entry.position + suffix;
++                    }
++                    Path target = uniquePath(directory, name, extension);
+                     checkCancelled();
+                     Files.move(partial, target);
+                     completed.add(target);
+@@ -80,7 +115,11 @@
+                     if (entry.motion) {
+                         kind = "实况";
+                     }
+-                    failures.add("第 " + entry.position + " 项" + kind + "：" + error.getMessage());
++                    String label = "第 " + entry.position + " 项" + kind;
++                    if (!entry.group.isEmpty()) {
++                        label = entry.group + " 第 " + entry.position + " 项" + kind;
++                    }
++                    failures.add(label + "：" + error.getMessage());
+                 } finally {
+                     if (partial != null) {
+                         Files.deleteIfExists(partial);
+@@ -89,39 +128,56 @@
+             }
+             return new DownloadResult(completed, silentMotionCount, failures);
+         }
+-        VideoInfo.Variant variant = info.variants.get(selected);
+-        Path video = Files.createTempFile(directory, ".fhd-video-", ".part");
+-        Path audio = null;
+-        Path merged = null;
+-        try {
+-            status.accept("正在下载视频");
+-            transfer(variant.urls, info.referer, video, status);
+-            Path finished = video;
+-            if (!variant.audioUrls.isEmpty()) {
+-                audio = Files.createTempFile(directory, ".fhd-audio-", ".part");
+-                merged = Files.createTempFile(directory, ".fhd-merge-", ".part");
+-                status.accept("正在下载音频");
+-                transfer(variant.audioUrls, info.referer, audio, status);
+-                checkCancelled();
+-                status.accept("正在合并音视频");
+-                mux(video, audio, merged);
+-                finished = merged;
++        List<Integer> indexes = selected;
++        if (indexes == null) {
++            indexes = new ArrayList<>();
++            for (int index = 0; index < info.variants.size(); index++) {
++                indexes.add(index);
+             }
+-            verifyMp4(finished);
++        }
++        int total = indexes.size();
++        for (int position = 0; position < total; position++) {
+             checkCancelled();
+-            Path target = uniquePath(directory, base, ".mp4");
+-            Files.move(finished, target);
+-            completed.add(target);
+-            return new DownloadResult(completed, 0, failures);
+-        } finally {
+-            Files.deleteIfExists(video);
+-            if (audio != null) {
+-                Files.deleteIfExists(audio);
+-            }
+-            if (merged != null) {
+-                Files.deleteIfExists(merged);
++            VideoInfo.Variant variant = info.variants.get(indexes.get(position));
++            String label = variant.part.isEmpty() ? "" : variant.part.replace(" · ", "");
++            String prefix = label.isEmpty() ? "" : label + " ";
++            status.accept("正在下载视频" + (total > 1 ? " " + (position + 1) + " / " + total : ""));
++            Path video = Files.createTempFile(directory, ".fhd-video-", ".part");
++            Path audio = null;
++            Path merged = null;
++            try {
++                transfer(variant.urls, info.referer, video, status);
++                Path finished = video;
++                if (!variant.audioUrls.isEmpty()) {
++                    audio = Files.createTempFile(directory, ".fhd-audio-", ".part");
++                    merged = Files.createTempFile(directory, ".fhd-merge-", ".part");
++                    status.accept("正在下载音频" + (total > 1 ? " " + (position + 1) + " / " + total : ""));
++                    transfer(variant.audioUrls, info.referer, audio, status);
++                    checkCancelled();
++                    status.accept("正在合并音视频" + (total > 1 ? " " + (position + 1) + " / " + total : ""));
++                    mux(video, audio, merged);
++                    finished = merged;
++                }
++                verifyMp4(finished);
++                checkCancelled();
++                Path target = uniquePath(directory, base + (label.isEmpty() ? "" : "_" + label), ".mp4");
++                Files.move(finished, target);
++                completed.add(target);
++            } catch (CancellationException error) {
++                throw error;
++            } catch (Exception error) {
++                failures.add(prefix + "视频：" + error.getMessage());
++            } finally {
++                Files.deleteIfExists(video);
++                if (audio != null) {
++                    Files.deleteIfExists(audio);
++                }
++                if (merged != null) {
++                    Files.deleteIfExists(merged);
++                }
+             }
+         }
++        return new DownloadResult(completed, 0, failures);
+     }
+ 
+     private static void prepareDestination(Path directory) throws IOException {

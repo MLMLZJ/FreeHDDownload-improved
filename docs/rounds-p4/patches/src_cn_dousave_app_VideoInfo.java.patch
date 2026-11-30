@@ -1,0 +1,90 @@
+--- a/src/cn/dousave/app/VideoInfo.java
++++ b/src/cn/dousave/app/VideoInfo.java
+@@ -22,18 +22,41 @@
+     public long duration;
+     public String platform = "抖音";
+     public String referer = "https://www.douyin.com/";
++    /** Adapter profile version that produced this result, e.g. "抖音-web v1". */
++    public String profile = "";
++    /** Multi-part Bilibili metadata, kept so a part's playurl can be fetched on demand. */
++    public String biliBvid = "";
++    public String biliCookie = "";
++    public final ArrayList<JSONObject> biliPages = new ArrayList<>();
+     public final List<Variant> variants = new ArrayList<>();
+ 
+     public static final class GalleryEntry {
+         public final ArrayList<String> urls;
+         public final boolean motion;
+         public final int position;
++        public String group = "";
++        public boolean cover;
+ 
+         public GalleryEntry(ArrayList<String> urls, boolean motion, int position) {
+             this.urls = urls;
+             this.motion = motion;
+             this.position = position;
+         }
++
++        /** Selection-list label; the group is set for galleries that belong to one Bilibili part. */
++        public String label() {
++            String kind = "图片";
++            if (cover) {
++                kind = "封面";
++            } else if (motion) {
++                kind = "实况视频";
++            }
++            String prefix = "";
++            if (!group.isEmpty()) {
++                prefix = group + " · ";
++            }
++            return prefix + "#" + position + " " + kind;
++        }
+     }
+ 
+     public void addStillImage(ArrayList<String> urls) {
+@@ -46,6 +69,14 @@
+ 
+     public void addMotion(ArrayList<String> urls, int position) {
+         images.add(new GalleryEntry(urls, true, position));
++    }
++
++    public void markGroup(String group) {
++        for (GalleryEntry entry : images) {
++            if (entry.group.isEmpty()) {
++                entry.group = group;
++            }
++        }
+     }
+ 
+     public boolean hasMotion() {
+@@ -71,10 +102,30 @@
+         public long bytes;
+         public boolean hevc;
+         public String name = "";
++        /** Part prefix for multi-video links, empty for a single video. */
++        public String part = "";
++        /** Per-part title, used in the download status. */
++        public String description = "";
++        /** Non-zero for a multi-part placeholder whose playurl has not been fetched yet. */
++        public int biliPage;
++        public boolean biliSelected;
+         public final ArrayList<String> audioUrls = new ArrayList<>();
+         public final ArrayList<String> urls = new ArrayList<>();
+ 
++        /** True when this entry still needs its real streams before it can be downloaded. */
++        public boolean needsLoad() {
++            return biliPage > 0 && urls.isEmpty() && audioUrls.isEmpty();
++        }
++
+         public String label() {
++            if (needsLoad()) {
++                String title = name.isEmpty() ? "分P" : name;
++                return part + title + " · 待解析";
++            }
++            return part + labelDetail();
++        }
++
++        public String labelDetail() {
+             int resolution = Math.min(width, height);
+             String name = "平台可用画质";
+             if (!this.name.isEmpty()) {

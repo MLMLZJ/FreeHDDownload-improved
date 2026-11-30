@@ -1,0 +1,13 @@
+# Build outputs and tool downloads
+build/
+.tools/
+release/*.apk
+signing/
+*.class
+*.jar
+!release/*.zip
+
+# Local data / scratch
+*.log
+*.tmp
+.part

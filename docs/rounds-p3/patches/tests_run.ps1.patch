@@ -1,0 +1,44 @@
+--- a/tests/run.ps1
++++ b/tests/run.ps1
+@@ -1,6 +1,6 @@
+ $ErrorActionPreference = 'Stop'
+ $projectDirectory = Split-Path -Parent $PSScriptRoot
+-$javaDirectory = 'C:\Program Files\Java\jdk-17\bin'
++$javaDirectory = 'C:\Users\Regan\AppData\Local\Temp\fhd_work\jdk_extracted\jdk-17.0.21.1+2\bin'
+ $testDirectory = Join-Path $projectDirectory 'build\tests'
+ $dependency = Join-Path $projectDirectory '.tools\json.jar'
+ New-Item -ItemType Directory -Path $testDirectory -Force | Out-Null
+@@ -8,23 +8,23 @@
+ if (!(Test-Path -LiteralPath $dependency)) {
+     Invoke-WebRequest -Uri 'https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar' -OutFile $dependency
+ }
++# Build (or reuse) the shared core jar, then compile the tests against it. This keeps the
++# tests honest: they see exactly the class surface the UIs are allowed to use.
++$coreDirectory = Join-Path $projectDirectory 'build\core'
++& (Join-Path $projectDirectory 'core\build.ps1') -JdkBin $javaDirectory -OutputDirectory $coreDirectory -DependencyDirectory (Split-Path -Parent $dependency)
++if ($LASTEXITCODE -ne 0) {
++    throw 'Core jar build failed.'
++}
++$coreJar = Join-Path $coreDirectory 'core.jar'
+ $sources = @(
+-    (Join-Path $projectDirectory 'src\cn\dousave\app\ShareLink.java'),
+-    (Join-Path $projectDirectory 'src\cn\dousave\app\VideoInfo.java'),
+-    (Join-Path $projectDirectory 'src\cn\dousave\app\HttpClient.java'),
+-    (Join-Path $projectDirectory 'src\cn\dousave\app\NetworkPolicy.java'),
+-    (Join-Path $projectDirectory 'src\cn\dousave\app\DouyinSigner.java'),
+-    (Join-Path $projectDirectory 'src\cn\dousave\app\VideoResolver.java'),
+-    (Join-Path $projectDirectory 'src\cn\dousave\app\BiliLogin.java'),
+     (Join-Path $PSScriptRoot 'CoreTest.java'),
+     (Join-Path $PSScriptRoot 'ResolveProbe.java')
+ )
+-$sources += Join-Path $projectDirectory 'src\cn\dousave\app\ImageMedia.java'
+-& (Join-Path $javaDirectory 'javac.exe') -encoding UTF-8 -cp $dependency -d $testDirectory @sources
++& (Join-Path $javaDirectory 'javac.exe') -encoding UTF-8 -cp ($coreJar + ';' + $dependency) -d $testDirectory @sources
+ if ($LASTEXITCODE -ne 0) {
+     throw 'Core test compilation failed.'
+ }
+-& (Join-Path $javaDirectory 'java.exe') '-Dfile.encoding=UTF-8' -cp ($testDirectory + ';' + $dependency) cn.dousave.app.CoreTest (Join-Path $PSScriptRoot 'fixture.json')
++& (Join-Path $javaDirectory 'java.exe') '-Dfile.encoding=UTF-8' -cp ($testDirectory + ';' + $coreJar + ';' + $dependency) cn.dousave.app.CoreTest (Join-Path $PSScriptRoot 'fixture.json')
+ if ($LASTEXITCODE -ne 0) {
+     throw 'Core checks failed.'
+ }

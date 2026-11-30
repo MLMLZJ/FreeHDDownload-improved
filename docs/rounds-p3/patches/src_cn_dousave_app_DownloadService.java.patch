@@ -1,0 +1,140 @@
+--- a/src/cn/dousave/app/DownloadService.java
++++ b/src/cn/dousave/app/DownloadService.java
+@@ -90,10 +90,6 @@
+     }
+ 
+     private void download(Intent intent) {
+-        GalleryItem temporary = null;
+-        GalleryItem audio = null;
+-        GalleryItem combined = null;
+-        Uri saved = null;
+         try {
+             String baseName = currentTitle.replaceAll("[\\p{Cntrl}\\\\/:*?\"<>|]", " ").trim();
+             if (baseName.length() > 45) {
+@@ -109,17 +105,68 @@
+                 saveImages(new JSONArray(imageGroups), referer, baseName);
+                 return;
+             }
++            // Multi-variant downloads arrive as a list of {urls, audioUrls} groups; the same
++            // save pipeline runs once per group so Android matches the desktop behavior.
++            String videoGroups = intent.getStringExtra("groups");
++            if (videoGroups != null) {
++                JSONArray groups = new JSONArray(videoGroups);
++                if (groups.length() == 0) {
++                    throw new Exception("视频地址为空，请重新解析");
++                }
++                for (int index = 0; index < groups.length(); index++) {
++                    if (cancelled) {
++                        throw new InterruptedException();
++                    }
++                    JSONObject group = groups.getJSONObject(index);
++                    publish("running", DownloadPlan.Wording.downloadingVideo(index, groups.length()), -1, "");
++                    saveVideo(toArray(group.getJSONArray("urls")), toArray(group.getJSONArray("audioUrls")),
++                        referer, baseName, groups.length() > 1 ? "_" + (index + 1) : "");
++                }
++                return;
++            }
+             String[] urls = intent.getStringArrayExtra("urls");
+             if (urls == null || urls.length == 0) {
+                 throw new Exception("视频地址为空，请重新解析");
+             }
+-            temporary = new GalleryItem(this, baseName + ".mp4", "video/mp4");
++            saveVideo(urls, intent.getStringArrayExtra("audioUrls"), referer, baseName, "");
++        } catch (Exception error) {
++            String message = "下载失败，请重新解析后重试";
++            String state = "error";
++            if (cancelled || error instanceof InterruptedException) {
++                message = "已取消下载";
++                if (error.getMessage() != null && error.getMessage().startsWith("已取消，已保存")) {
++                    message = error.getMessage();
++                }
++                state = "cancelled";
++            } else if (error.getMessage() != null) {
++                message = error.getMessage();
++            }
++            publish(state, message, 0, "");
++            stopForeground(STOP_FOREGROUND_REMOVE);
++            getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, notification(message, 0, false, null));
++        } finally {
++            GalleryItem.recover(this);
++            connection = null;
++            running = false;
++            stopSelf();
++        }
++    }
++
++    /**
++     * Downloads one video (optionally merging its audio) into the gallery. Used by both the
++     * single-variant path and each group of a multi-variant selection.
++     */
++    private void saveVideo(String[] urls, String[] audioUrls, String referer, String baseName, String suffix)
++        throws Exception {
++        GalleryItem temporary = new GalleryItem(this, baseName + suffix + ".mp4", "video/mp4");
++        GalleryItem audio = null;
++        GalleryItem combined = null;
++        try {
+             receiveCandidates(urls, temporary, referer, "视频");
+             GalleryItem ready = temporary;
+-            String[] audioUrls = intent.getStringArrayExtra("audioUrls");
+             if (audioUrls != null && audioUrls.length > 0) {
+-                audio = new GalleryItem(this, baseName + ".m4a", "audio/mp4");
+-                combined = new GalleryItem(this, baseName + "_merged.mp4", "video/mp4");
++                audio = new GalleryItem(this, baseName + suffix + ".m4a", "audio/mp4");
++                combined = new GalleryItem(this, baseName + suffix + "_merged.mp4", "video/mp4");
+                 receiveCandidates(audioUrls, audio, referer, "音频");
+                 publish("running", "正在合并音视频", -1, "");
+                 MediaMux.combine(temporary, audio, combined, new MediaMux.Cancellation() {
+@@ -154,42 +201,29 @@
+                 metadata.release();
+             }
+             ready.commit();
+-            saved = ready.uri;
++            Uri saved = ready.uri;
+             remember(saved, currentTitle, width, height, "video/mp4");
+             String message = "已保存到相册 · " + width + " × " + height;
+             publish("complete", message, 100, saved.toString());
+             stopForeground(STOP_FOREGROUND_REMOVE);
+             getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, notification(message, 100, false, saved));
+-        } catch (Exception error) {
+-            String message = "下载失败，请重新解析后重试";
+-            String state = "error";
+-            if (cancelled || error instanceof InterruptedException) {
+-                message = "已取消下载";
+-                if (error.getMessage() != null && error.getMessage().startsWith("已取消，已保存")) {
+-                    message = error.getMessage();
+-                }
+-                state = "cancelled";
+-            } else if (error.getMessage() != null) {
+-                message = error.getMessage();
+-            }
+-            publish(state, message, 0, "");
+-            stopForeground(STOP_FOREGROUND_REMOVE);
+-            getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, notification(message, 0, false, null));
+         } finally {
+-            if (temporary != null) {
+-                temporary.discard();
+-            }
++            temporary.discard();
+             if (audio != null) {
+                 audio.discard();
+             }
+             if (combined != null) {
+                 combined.discard();
+             }
+-            GalleryItem.recover(this);
+-            connection = null;
+-            running = false;
+-            stopSelf();
+-        }
++        }
++    }
++
++    private static String[] toArray(JSONArray array) {
++        String[] result = new String[array.length()];
++        for (int index = 0; index < array.length(); index++) {
++            result[index] = array.optString(index);
++        }
++        return result;
+     }
+ 
+     private boolean receiveCandidates(String[] urls, GalleryItem temporary, String referer, String kind) throws Exception {

@@ -1,0 +1,48 @@
+--- a/desktop/build.ps1
++++ b/desktop/build.ps1
+@@ -27,20 +27,26 @@
+ foreach ($directory in @($dependencyDirectory, $inputDirectory, $classesDirectory, $outputDirectory)) {
+     New-Item -ItemType Directory -Path $directory -Force | Out-Null
+ }
++# SHA1 values are the ones published beside each artifact on Maven Central.
+ $dependencies = @(
+-    @{ Path = 'org/json/json/20240303/json-20240303.jar'; Name = 'json.jar' },
+-    @{ Path = 'org/mp4parser/muxer/1.9.56/muxer-1.9.56.jar'; Name = 'muxer.jar' },
+-    @{ Path = 'org/mp4parser/isoparser/1.9.56/isoparser-1.9.56.jar'; Name = 'isoparser.jar' },
+-    @{ Path = 'org/aspectj/aspectjrt/1.9.7/aspectjrt-1.9.7.jar'; Name = 'aspectjrt.jar' },
+-    @{ Path = 'org/slf4j/slf4j-api/1.8.0-beta4/slf4j-api-1.8.0-beta4.jar'; Name = 'slf4j-api.jar' },
+-    @{ Path = 'org/slf4j/slf4j-nop/1.8.0-beta4/slf4j-nop-1.8.0-beta4.jar'; Name = 'slf4j-nop.jar' }
+-    @{ Path = 'com/formdev/flatlaf/3.6.2/flatlaf-3.6.2.jar'; Name = 'flatlaf.jar' }
+-    @{ Path = 'com/google/zxing/core/3.5.3/core-3.5.3.jar'; Name = 'zxing.jar' }
++    @{ Path = 'org/json/json/20240303/json-20240303.jar'; Name = 'json.jar'; Sha1 = '0ebb88e8fb5122b7506d5cf1d69f1ccdb790d22a' },
++    @{ Path = 'org/mp4parser/muxer/1.9.56/muxer-1.9.56.jar'; Name = 'muxer.jar'; Sha1 = '8b74224182c389298ce4f20b64424313c97c0780' },
++    @{ Path = 'org/mp4parser/isoparser/1.9.56/isoparser-1.9.56.jar'; Name = 'isoparser.jar'; Sha1 = 'a89a00b0315d4a6d82f45c5be9827a13b9ca07f6' },
++    @{ Path = 'org/aspectj/aspectjrt/1.9.7/aspectjrt-1.9.7.jar'; Name = 'aspectjrt.jar'; Sha1 = 'ac42a7759a685a098b182bc0a39747f32f00adb0' },
++    @{ Path = 'org/slf4j/slf4j-api/1.8.0-beta4/slf4j-api-1.8.0-beta4.jar'; Name = 'slf4j-api.jar'; Sha1 = '83b0359d847ee053d745be7ec0d8e9e8a44304b4' },
++    @{ Path = 'org/slf4j/slf4j-nop/1.8.0-beta4/slf4j-nop-1.8.0-beta4.jar'; Name = 'slf4j-nop.jar'; Sha1 = '213427bb26635a736e2586d975a4d811e7c0a5cd' }
++    @{ Path = 'com/formdev/flatlaf/3.6.2/flatlaf-3.6.2.jar'; Name = 'flatlaf.jar'; Sha1 = 'd927e248d29606be1bdfb5cc29699b0a2a2e7a6c' }
++    @{ Path = 'com/google/zxing/core/3.5.3/core-3.5.3.jar'; Name = 'zxing.jar'; Sha1 = 'ca1349214a356cd7958651b2d5a0e1f3811a9c4b' }
+ )
+ foreach ($dependency in $dependencies) {
+     $target = Join-Path $dependencyDirectory $dependency.Name
+     if (!(Test-Path -LiteralPath $target)) {
+         Invoke-WebRequest -Uri ('https://repo.maven.apache.org/maven2/' + $dependency.Path) -OutFile $target
++    }
++    $actual = (Get-FileHash -LiteralPath $target -Algorithm SHA1).Hash.ToLowerInvariant()
++    if ($actual -ne $dependency.Sha1) {
++        Remove-Item -LiteralPath $target -Force
++        throw ('Dependency checksum mismatch for ' + $dependency.Name + ': expected ' + $dependency.Sha1 + ', got ' + $actual)
+     }
+     Copy-Item -LiteralPath $target -Destination $inputDirectory -Force
+ }
+@@ -51,7 +57,9 @@
+         throw ('Windows build failed: ' + $Executable)
+     }
+ }
+-$sharedNames = @('ShareLink', 'VideoInfo', 'HttpClient', 'NetworkPolicy', 'DouyinSigner', 'VideoResolver', 'BiliLogin')
++$sharedNames = @('ShareLink', 'VideoInfo', 'HttpClient', 'HttpClientTransport', 'NetworkPolicy',
++    'DouyinSigner', 'VideoResolver', 'ResolveContext', 'Platform', 'Platforms',
++    'DouyinPlatform', 'XiaohongshuPlatform', 'BilibiliPlatform', 'BiliLogin', 'MediaTransfer')
+ $sources = @()
+ foreach ($name in $sharedNames) {
+     $sources += Join-Path $projectDirectory ('src\cn\dousave\app\' + $name + '.java')

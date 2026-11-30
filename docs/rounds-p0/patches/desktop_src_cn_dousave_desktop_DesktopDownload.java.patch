@@ -1,0 +1,429 @@
+--- a/desktop/src/cn/dousave/desktop/DesktopDownload.java
++++ b/desktop/src/cn/dousave/desktop/DesktopDownload.java
+@@ -2,13 +2,13 @@
+ 
+ import cn.dousave.app.HttpClient;
+ import cn.dousave.app.ImageMedia;
++import cn.dousave.app.MediaTransfer;
+ import cn.dousave.app.NetworkPolicy;
+ import cn.dousave.app.VideoInfo;
++import cn.dousave.app.VideoResolver;
+ import java.io.IOException;
+ import java.io.InputStream;
+ import java.io.OutputStream;
+-import java.net.HttpURLConnection;
+-import java.net.URL;
+ import java.nio.channels.FileChannel;
+ import java.nio.file.AccessDeniedException;
+ import java.nio.file.Files;
+@@ -28,15 +28,54 @@
+ public final class DesktopDownload {
+     private DesktopDownload() {}
+ 
++    /** Appends one JSON object per line to {@code <data>/downloads.jsonl}; best effort. */
++    static volatile Path logFile;
++
++    static void log(String event, String part, String detail) {
++        Path file = logFile;
++        if (file == null) {
++            return;
++        }
++        try {
++            org.json.JSONObject line = new org.json.JSONObject();
++            line.put("t", new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX")
++                .format(new java.util.Date()));
++            line.put("event", event);
++            if (!part.isEmpty()) {
++                line.put("part", part);
++            }
++            if (detail != null && !detail.isEmpty()) {
++                line.put("detail", detail);
++            }
++            Files.createDirectories(file.getParent());
++            Files.write(file, (line.toString() + System.lineSeparator()).getBytes(java.nio.charset.StandardCharsets.UTF_8),
++                StandardOpenOption.CREATE, StandardOpenOption.APPEND);
++        } catch (Exception ignored) {
++            // Logging must never break a download.
++        }
++    }
++
+     public static List<Path> save(VideoInfo info, int selected, boolean images, Path directory,
+                                   Consumer<String> status) throws Exception {
+         return saveDetailed(info, selected, images, directory, status).files;
++    }
++
++    public static DownloadResult saveVideos(VideoInfo info, List<Integer> selected, Path directory,
++                                            Consumer<String> status) throws Exception {
++        return saveDetailed(info, selected, false, null, directory, status);
++    }
++
++    public static DownloadResult saveImages(VideoInfo info, List<Integer> images, Path directory,
++                                            Consumer<String> status) throws Exception {
++        return saveDetailed(info, null, true, images, directory, status);
+     }
+ 
+     public static final class DownloadResult {
+         public final List<Path> files;
+         public final int silentMotionCount;
+         public final List<String> failures;
++        /** How many failures were transient and are worth another attempt. */
++        public int retryableFailures;
+ 
+         private DownloadResult(List<Path> files, int silentMotionCount, List<String> failures) {
+             this.files = files;
+@@ -46,17 +85,39 @@
+     }
+ 
+     public static DownloadResult saveDetailed(VideoInfo info, int selected, boolean images, Path directory,
++                                              Consumer<String> status) throws Exception {
++        if (images) {
++            return saveDetailed(info, null, true, null, directory, status);
++        }
++        return saveDetailed(info, java.util.Collections.singletonList(selected), false, null, directory, status);
++    }
++
++    /**
++     * Downloads the listed variant indexes or gallery indexes. A null selection keeps the
++     * original "everything" behavior, so Android and existing callers are unaffected.
++     */
++    public static DownloadResult saveDetailed(VideoInfo info, List<Integer> selected, boolean images,
++                                              List<Integer> gallery, Path directory,
+                                               Consumer<String> status) throws Exception {
+         prepareDestination(directory);
+         List<Path> completed = new ArrayList<>();
+         List<String> failures = new ArrayList<>();
+         int silentMotionCount = 0;
++        int retryableFailures = 0;
+         String base = safeName(info.title);
+         if (images) {
+-            for (int index = 0; index < info.images.size(); index++) {
++            List<Integer> indexes = gallery;
++            if (indexes == null) {
++                indexes = new ArrayList<>();
++                for (int index = 0; index < info.images.size(); index++) {
++                    indexes.add(index);
++                }
++            }
++            int total = indexes.size();
++            for (int position = 0; position < total; position++) {
+                 checkCancelled();
+-                VideoInfo.GalleryEntry entry = info.images.get(index);
+-                status.accept("正在下载图集 " + (index + 1) + " / " + info.images.size());
++                VideoInfo.GalleryEntry entry = info.images.get(indexes.get(position));
++                status.accept("正在下载图集 " + (position + 1) + " / " + total);
+                 Path partial = null;
+                 try {
+                     partial = Files.createTempFile(directory, ".fhd-gallery-", ".part");
+@@ -66,10 +127,15 @@
+                     if (entry.motion) {
+                         suffix = "_motion";
+                     }
+-                    Path target = uniquePath(directory, base + "_" + entry.position + suffix, extension);
++                    String name = base + "_" + entry.position + suffix;
++                    if (!entry.group.isEmpty()) {
++                        name = base + "_" + entry.group + "_" + entry.position + suffix;
++                    }
++                    Path target = uniquePath(directory, name, extension);
+                     checkCancelled();
+                     Files.move(partial, target);
+                     completed.add(target);
++                    log("saved", entry.group, target.getFileName() + " " + Files.size(target) + " bytes");
+                     if (silent) {
+                         silentMotionCount += 1;
+                     }
+@@ -80,48 +146,102 @@
+                     if (entry.motion) {
+                         kind = "实况";
+                     }
+-                    failures.add("第 " + entry.position + " 项" + kind + "：" + error.getMessage());
++                    String label = "第 " + entry.position + " 项" + kind;
++                    if (!entry.group.isEmpty()) {
++                        label = entry.group + " 第 " + entry.position + " 项" + kind;
++                    }
++                    failures.add(label + "：" + error.getMessage());
++                    log(retryable(error) ? "failed-transient" : "failed-permanent", entry.group, label + "：" + error.getMessage());
++                    if (retryable(error)) {
++                        retryableFailures += 1;
++                    }
+                 } finally {
+                     if (partial != null) {
+                         Files.deleteIfExists(partial);
+                     }
+                 }
+             }
+-            return new DownloadResult(completed, silentMotionCount, failures);
+-        }
+-        VideoInfo.Variant variant = info.variants.get(selected);
+-        Path video = Files.createTempFile(directory, ".fhd-video-", ".part");
+-        Path audio = null;
+-        Path merged = null;
+-        try {
+-            status.accept("正在下载视频");
+-            transfer(variant.urls, info.referer, video, status);
+-            Path finished = video;
+-            if (!variant.audioUrls.isEmpty()) {
+-                audio = Files.createTempFile(directory, ".fhd-audio-", ".part");
+-                merged = Files.createTempFile(directory, ".fhd-merge-", ".part");
+-                status.accept("正在下载音频");
+-                transfer(variant.audioUrls, info.referer, audio, status);
++            return result(completed, silentMotionCount, failures, retryableFailures);
++        }
++        List<Integer> indexes = selected;
++        if (indexes == null) {
++            indexes = new ArrayList<>();
++            for (int index = 0; index < info.variants.size(); index++) {
++                indexes.add(index);
++            }
++        }
++        int total = indexes.size();
++        for (int position = 0; position < total; position++) {
++            checkCancelled();
++            VideoInfo.Variant variant = info.variants.get(indexes.get(position));
++            String label = variant.part.isEmpty() ? "" : variant.part.replace(" · ", "");
++            String prefix = label.isEmpty() ? "" : label + " ";
++            status.accept("正在下载视频" + (total > 1 ? " " + (position + 1) + " / " + total : ""));
++            Path video = Files.createTempFile(directory, ".fhd-video-", ".part");
++            Path audio = null;
++            Path merged = null;
++            try {
++                if (variant.needsLoad()) {
++                    status.accept("正在解析" + label + "…");
++                    VideoInfo part = new VideoResolver(info.biliCookie).loadBiliPart(info, variant);
++                    if (part.variants.isEmpty()) {
++                        throw new Exception("该分P没有可保存的视频流");
++                    }
++                    VideoInfo.Variant loaded = part.variants.get(0);
++                    variant.urls.addAll(loaded.urls);
++                    variant.audioUrls.addAll(loaded.audioUrls);
++                }
++                transfer(variant.urls, info.referer, video, status);
++                Path finished = video;
++                if (!variant.audioUrls.isEmpty()) {
++                    audio = Files.createTempFile(directory, ".fhd-audio-", ".part");
++                    merged = Files.createTempFile(directory, ".fhd-merge-", ".part");
++                    status.accept("正在下载音频" + (total > 1 ? " " + (position + 1) + " / " + total : ""));
++                    transfer(variant.audioUrls, info.referer, audio, status);
++                    checkCancelled();
++                    status.accept("正在合并音视频" + (total > 1 ? " " + (position + 1) + " / " + total : ""));
++                    mux(video, audio, merged);
++                    finished = merged;
++                }
++                verifyMp4(finished);
+                 checkCancelled();
+-                status.accept("正在合并音视频");
+-                mux(video, audio, merged);
+-                finished = merged;
+-            }
+-            verifyMp4(finished);
+-            checkCancelled();
+-            Path target = uniquePath(directory, base, ".mp4");
+-            Files.move(finished, target);
+-            completed.add(target);
+-            return new DownloadResult(completed, 0, failures);
+-        } finally {
+-            Files.deleteIfExists(video);
+-            if (audio != null) {
+-                Files.deleteIfExists(audio);
+-            }
+-            if (merged != null) {
+-                Files.deleteIfExists(merged);
+-            }
+-        }
++                Path target = uniquePath(directory, base + (label.isEmpty() ? "" : "_" + label), ".mp4");
++                Files.move(finished, target);
++                completed.add(target);
++                log("saved", label, target.getFileName() + " " + Files.size(target) + " bytes");
++            } catch (CancellationException error) {
++                log("cancelled", label, null);
++                throw error;
++            } catch (Exception error) {
++                failures.add(prefix + "视频：" + error.getMessage());
++                log(retryable(error) ? "failed-transient" : "failed-permanent", label, error.getMessage());
++                if (retryable(error)) {
++                    retryableFailures += 1;
++                }
++            } finally {
++                Files.deleteIfExists(video);
++                if (audio != null) {
++                    Files.deleteIfExists(audio);
++                }
++                if (merged != null) {
++                    Files.deleteIfExists(merged);
++                }
++            }
++        }
++        return result(completed, 0, failures, retryableFailures);
++    }
++
++    private static DownloadResult result(List<Path> files, int silentMotionCount, List<String> failures,
++                                         int retryableFailures) {
++        DownloadResult result = new DownloadResult(files, silentMotionCount, failures);
++        result.retryableFailures = retryableFailures;
++        return result;
++    }
++
++    /** True when the failure came from a transient transfer condition. */
++    static boolean retryable(Exception error) {
++        return error instanceof MediaTransfer.TransferException
++            && ((MediaTransfer.TransferException) error).retryable();
+     }
+ 
+     private static void prepareDestination(Path directory) throws IOException {
+@@ -148,80 +268,85 @@
+ 
+     private static String transfer(List<String> sources, String referer, Path destination,
+                                    Consumer<String> status, VideoInfo.GalleryEntry entry) throws Exception {
+-        Exception failure = new Exception("没有可用的下载地址");
+-        for (String source : sources) {
+-            checkCancelled();
+-            URL next = new URL(source);
+-            try {
+-                for (int redirect = 0; redirect < 8; redirect++) {
+-                    checkCancelled();
+-                    NetworkPolicy.check(next, true);
+-                    if (entry != null && entry.motion && !VideoInfo.isUnmarkedUrl(next.toString())) {
++        boolean motion = entry != null && entry.motion;
++        try {
++            MediaTransfer.fetch(sources, referer, new PathTarget(destination), new StatusListener(status),
++                url -> {
++                    NetworkPolicy.check(url, true);
++                    if (motion && !VideoInfo.isUnmarkedUrl(url.toString())) {
+                         throw new Exception("平台返回了带水印的实况地址");
+                     }
+-                    HttpURLConnection connection = (HttpURLConnection) next.openConnection();
+-                    connection.setInstanceFollowRedirects(false);
+-                    connection.setConnectTimeout(12000);
+-                    connection.setReadTimeout(15000);
+-                    connection.setRequestProperty("User-Agent", HttpClient.AGENT);
+-                    connection.setRequestProperty("Referer", referer);
+-                    connection.setRequestProperty("Accept-Encoding", "identity");
+-                    try {
+-                        int code = connection.getResponseCode();
+-                        if (code >= 300 && code < 400) {
+-                            String location = connection.getHeaderField("Location");
+-                            if (location == null) {
+-                                throw new Exception("下载地址跳转无效");
+-                            }
+-                            next = new URL(next, location);
+-                            continue;
+-                        }
+-                        if (code != 200) {
+-                            throw new Exception("下载服务器返回 HTTP " + code);
+-                        }
+-                        long expected = connection.getContentLengthLong();
+-                        long downloaded = 0;
+-                        long lastUpdate = 0;
+-                        try (InputStream input = connection.getInputStream(); OutputStream output = Files.newOutputStream(destination)) {
+-                            byte[] buffer = new byte[65536];
+-                            int count;
+-                            while ((count = input.read(buffer)) != -1) {
+-                                checkCancelled();
+-                                output.write(buffer, 0, count);
+-                                downloaded += count;
+-                                if (System.currentTimeMillis() - lastUpdate > 250) {
+-                                    String message = String.format(java.util.Locale.ROOT, "已接收 %.1f MB", downloaded / 1048576.0);
+-                                    if (expected > 0) {
+-                                        message += " · " + downloaded * 100 / expected + "%";
+-                                    }
+-                                    status.accept(message);
+-                                    lastUpdate = System.currentTimeMillis();
+-                                }
+-                            }
+-                        }
+-                        if (downloaded == 0 || expected > 0 && expected != downloaded) {
+-                            throw new Exception("下载文件不完整");
+-                        }
+-                        if (entry == null) {
+-                            return "";
+-                        }
+-                        if (entry.motion) {
+-                            verifyMp4(destination);
+-                            return ".mp4";
+-                        }
+-                        return imageExtension(destination);
+-                    } finally {
+-                        connection.disconnect();
+-                    }
+-                }
+-                throw new Exception("下载地址跳转次数过多");
+-            } catch (CancellationException error) {
+-                throw error;
+-            } catch (Exception error) {
+-                failure = error;
+-            }
+-        }
+-        throw failure;
++                });
++        } catch (MediaTransfer.TransferException error) {
++            if (error.kind == MediaTransfer.Kind.CANCELLED) {
++                throw new CancellationException("已取消");
++            }
++            throw error;
++        }
++        if (entry == null) {
++            return "";
++        }
++        if (entry.motion) {
++            verifyMp4(destination);
++            return ".mp4";
++        }
++        return imageExtension(destination);
++    }
++
++    /** Resumes into the same partial file across retries. */
++    private static final class PathTarget implements MediaTransfer.Target {
++        private final Path file;
++
++        PathTarget(Path file) {
++            this.file = file;
++        }
++
++        @Override
++        public long existing() throws IOException {
++            return Files.exists(file) ? Files.size(file) : 0;
++        }
++
++        @Override
++        public OutputStream open(long skipTo) throws IOException {
++            if (skipTo <= 0) {
++                return Files.newOutputStream(file, StandardOpenOption.TRUNCATE_EXISTING);
++            }
++            return Files.newOutputStream(file, StandardOpenOption.APPEND);
++        }
++    }
++
++    /** Throttles progress callbacks the same way the original loop did. */
++    private static final class StatusListener implements MediaTransfer.Listener {
++        private final Consumer<String> status;
++        private long lastUpdate;
++
++        StatusListener(Consumer<String> status) {
++            this.status = status;
++        }
++
++        @Override
++        public boolean cancelled() {
++            return Thread.currentThread().isInterrupted();
++        }
++
++        @Override
++        public void progress(long received, long expected) {
++            if (System.currentTimeMillis() - lastUpdate <= 250) {
++                return;
++            }
++            String message = String.format(java.util.Locale.ROOT, "已接收 %.1f MB", received / 1048576.0);
++            if (expected > 0) {
++                message += " · " + received * 100 / expected + "%";
++            }
++            status.accept(message);
++            lastUpdate = System.currentTimeMillis();
++        }
++
++        @Override
++        public void retry(int attempt, int attempts, long delayMillis, MediaTransfer.TransferException error) {
++            String reason = error.kind == MediaTransfer.Kind.INCOMPLETE ? "文件不完整" : error.getMessage();
++            status.accept("网络波动，" + (delayMillis / 1000.0) + " 秒后重试（" + attempt + "/" + attempts + "）：" + reason);
++        }
+     }
+ 
+     public static void mux(Path video, Path audio, Path destination) throws Exception {
