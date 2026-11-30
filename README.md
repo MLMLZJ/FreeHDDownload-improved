@@ -1,3 +1,65 @@
+# Free High-definition Download（改进版）
+
+> **本仓库是 [zw0927/Free-High-definition-download](https://github.com/zw0927/Free-High-definition-download) 的派生版本。**
+> 在上游 1.2.4 基础上增加了「选择性下载」并重构了架构。许可证与致谢保留在上游同名文件中。
+
+**无水印下载 | Windows EXE**
+
+## ⬇️ 下载
+
+**→ [前往 Releases 下载最新版](../../releases/latest)**
+
+| 文件 | 用途 |
+|---|---|
+| `FreeHDDownload-1.2.4-windows-x64-p4.zip` | Windows 10/11 x64 便携版，解压即用（免装 Java） |
+| `SHA256SUMS.txt` | 文件校验和 |
+
+完整安装步骤见 **[docs/INSTALL-Windows.md](docs/INSTALL-Windows.md)**（含 SmartScreen、权限问题、B站登录等）。
+
+## ✨ 本版本相对上游的改动
+
+**功能**
+- 解析后可**多选**要保存的图片 / 实况，不选 = 全部
+- B站多P 链接会列出全部分P，可任选其一或若干
+- 多P文件名区分：`标题_P4.mp4`、`标题_P2_3.jpg`
+
+**架构（详见 [README-MODIFICATIONS.md](README-MODIFICATIONS.md) 与 `docs/rounds-*`）**
+- 平台插件化：`Platform` + 抖音/小红书/B站 三个实现
+- `DownloadPlanner`：选择与命名独立，可离线 dry-run 验证
+- 共享 `DownloadPlan`：两端选择规则与文案统一；**安卓端补齐多P选择**
+- `core.jar`：编译器强制边界，UI 无法引用 Android 类
+- `PlatformProfile`：版本化适配，失败信息带版本号（如 `B站-web v1`）
+
+## 📁 目录
+
+```
+src/       共享核心 + Android
+desktop/   Windows UI
+core/      共享核心构建脚本（产出 core.jar）
+tests/     离线测试
+docs/      INSTALL、每轮改动说明与补丁
+release/   自构建便携包（同 Release 附件）
+```
+
+## 🔧 从源码构建
+
+```powershell
+.\desktop\setup.ps1      # 首次：下载 JDK
+.\desktopuild.ps1      # 构建 Windows 便携版
+.uild.ps1              # 构建 Android APK（需 Android SDK）
+```
+
+## ⚠️ 已知限制
+
+- Android 改动仅验证到编译/dex 生成，未在真机运行
+- 未签名，可能触发 SmartScreen
+- 仅用于保存你有权保存的公开内容，不绕过付费/会员/DRM
+
+---
+
+<details>
+<summary>上游原版说明（English / 完整功能列表，保留原文）</summary>
+
 # Free High-definition Download
 
 **无水印下载 | Android APK + Windows EXE**
@@ -205,3 +267,6 @@ Windows tests include actual Douyin video/image downloads and Bilibili audio/vid
 Source code uses [Apache-2.0](LICENSE). Dependencies retain their own licenses; see [NOTICE](NOTICE), [third-party notices](assets/THIRD_PARTY_NOTICES.txt), `assets/licenses/` and `runtime/legal/` in Windows distributions. The project is not affiliated with Douyin, Xiaohongshu or Bilibili.
 
 Issues and pull requests are welcome. Include version, OS, platform, a public reproducible link and the error. Never post cookies, credentials or private content.
+
+
+</details>
