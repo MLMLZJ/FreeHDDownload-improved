@@ -12,8 +12,17 @@ public final class ShareLink {
 
     private ShareLink() {}
 
+    /** Method references and lambdas do not link under the Android -source 8 build. */
+    private static final java.util.function.Predicate<String> SUPPORTED_HOST =
+        new java.util.function.Predicate<String>() {
+            @Override
+            public boolean test(String host) {
+                return isSupportedHost(host);
+            }
+        };
+
     public static String parseInput(String text) {
-        return parseInput(text, ShareLink::isSupportedHost);
+        return parseInput(text, SUPPORTED_HOST);
     }
 
     /** Same as {@link #parseInput(String)} but accepts hosts chosen by the caller, e.g. platforms. */
@@ -43,7 +52,7 @@ public final class ShareLink {
     }
 
     public static String extract(String text) {
-        return extract(text, ShareLink::isSupportedHost);
+        return extract(text, SUPPORTED_HOST);
     }
 
     public static String extract(String text, java.util.function.Predicate<String> hostAllowed) {
